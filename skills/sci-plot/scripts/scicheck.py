@@ -91,10 +91,10 @@ def _frame(ax, who, kind, R, fail, warn) -> None:
             continue
         if tk.get_tickdir() != "in":
             fail(f"{who}：{name} 轴刻度没有朝内")
-        if tk.tick2line.get_visible():
+        if tk.tick2line.get_visible() and not (far == "top" and not tk.tick1line.get_visible() and len(ax._twinned_axes.get_siblings(ax)) > 1):      # twiny 的刻度就在上边
             fail(f"{who}：{_SIDE[far]}边框没有数据，不该有刻度")
         size = tk.tick1line.get_markersize()
-        if size > max(3.0, 0.025 * box.width * k):
+        if size > 3.0:
             fail(f"{who}：{name} 轴刻度长 {size:.1f} pt，太长（≤ 3 pt）")
         lo, hi = sorted(axis.get_view_interval())
         n = int(((axis.get_majorticklocs() >= lo) & (axis.get_majorticklocs() <= hi)).sum())
@@ -126,7 +126,7 @@ def _data(ax, who, kind, R, fail, warn) -> None:
     pts += [(q, "散点", *np.ma.filled(q.get_offsets().astype(float), np.nan).T, np.sqrt(max(q.get_sizes(), default=0)))
             for q in ax.collections if isinstance(q, PathCollection) and q.get_offset_transform() == ax.transData]
     for q, s, x, y, size in pts:
-        x, y = np.asarray(x, float), np.asarray(y, float)
+        x, y = [np.ma.filled(np.ma.asarray(v, float), np.nan) for v in (x, y)]
         lost = ~np.isfinite(x + y) | ((x <= 0) & xlog) | ((y <= 0) & ylog)
         cut = ~lost & (outx(x) | outy(y) if s == "散点" else ~outx(x) & outy(y))         # 曲线常常只显示一段，横向不算
         s += "" if q.get_label().startswith("_") else f"“{q.get_label()}”"
@@ -191,13 +191,14 @@ def _align(fig, parts, fail, warn, tol: float = 0.3) -> None:
     name = {ax: who for ax, who, _ in parts}
     P = []
     for ax, _, kind in parts:
-        if kind in ("data", "image") and ax.get_visible():
+        if kind in ("data", "image") and ax.get_visible() and ax.name != "polar":
             q = ax.get_position()
             P.append((ax, q.x0 * W, q.x1 * W, (1 - q.y1) * H, (1 - q.y0) * H))
     if len(P) < 2:
         return
     # 彩图和它右侧的色标算一块，对齐看色标的外框；文字不算
     bar = {ax: b[0].get_position().x1 * W for ax in name if (b := [c for c in sp._bars_of(ax) if c._sp_at[1] == "right"])}
+    nat = {c._colorbar.mappable.axes: c.get_position().x1 * W for c in fig.axes if getattr(c, "_colorbar", None) and not getattr(c, "_sp_at", None) and c._colorbar.orientation == "vertical"}      # 原生色标只用来豁免
     hit = lambda a, b, i, j: min(a[j], b[j]) - max(a[i], b[i]) > 0.2 * min(a[j] - a[i], b[j] - b[i])      # noqa: E731
     G = (min(p[1] for p in P), max(bar.get(p[0], p[2]) for p in P), min(p[3] for p in P), max(p[4] for p in P))
     for p in P:
@@ -209,8 +210,8 @@ def _align(fig, parts, fail, warn, tol: float = 0.3) -> None:
         ends = ((1, "左", all(q[1] > p[1] - tol for q in side), G[0]), (2, "右", all(q[2] < p[2] + tol for q in side), G[1]),
                 (3, "上", all(q[3] > p[3] - tol for q in tier), G[2]), (4, "下", all(q[4] < p[4] + tol for q in tier), G[3]))
         for k, s, outer, g in ends:
-            if outer and abs(p[k] - g) > tol and not rib(*((1, 3) if k < 3 else (3, 1))) and not (k == 2 and abs(bar.get(p[0], 1e9) - g) <= tol):
-                fail(f"{name[p[0]]}的{s}边框没有和整张图的{s}外沿对齐，差 {abs(p[k] - g):.1f} mm")
+            if outer and abs(p[k] - g) > tol and not rib(*((1, 3) if k < 3 else (3, 1))) and not (k == 2 and min(abs(d.get(p[0], 1e9) - g) for d in (bar, nat)) <= tol):
+                fail(f"{name[p[0]]}的{s}边框没有和整张图的{s}外沿对齐，差 {abs((bar.get(p[0], p[2]) if k == 2 else p[k]) - g):.1f} mm")
     for i, p in enumerate(P):                     # 同一行上下边框对齐；一张跨两行的大图除外
         for q in P[i + 1:]:
             span = any(hit(v, r, 1, 2) and hit(u, r, 3, 4) for u, v in ((p, q), (q, p)) for r in P if r is not p and r is not q)
@@ -222,7 +223,7 @@ def _align(fig, parts, fail, warn, tol: float = 0.3) -> None:
     for p in P:                                   # 藏了数字，读者会拿左邻（纵轴）或正下方（横轴）那张的来读，范围就必须相同
         for n, s, k, near in (("y", "纵", 1, [q for q in P if q[2] <= p[1] + tol and hit(p, q, 3, 4)]), ("x", "横", 3, [q for q in P if q[3] >= p[4] - tol and hit(p, q, 1, 2)])):
             a, near = p[0], [q for q in near if shown(q[0], n)]
-            if not near or shown(a, n) or n in getattr(a, "_sp_cat", "") or not any(t.tick1line.get_visible() for t in getattr(a, n + "axis").get_major_ticks()):
+            if not near or not a.axison or shown(a, n) or n in getattr(a, "_sp_cat", "") or not any(t.tick1line.get_visible() for t in getattr(a, n + "axis").get_major_ticks()):
                 continue
             b = min(near, key=lambda q: abs(q[k] - p[k]))[0]
             same = getattr(a, f"get_{n}scale")() == getattr(b, f"get_{n}scale")()
@@ -234,7 +235,7 @@ def _align(fig, parts, fail, warn, tol: float = 0.3) -> None:
             if t == v and m.get_cmap() == q.get_cmap() and far(m.get_clim(), q.get_clim()):
                 warn(f"{name[a]}和{name[b]}画的是同一个量，颜色范围却不同：要对比就用同样的 vmin、vmax")
     for k, s in ((1, "左"), (2, "右"), (3, "上"), (4, "下")):
-        v = sorted((p[k], name[p[0]]) for p in P)
+        v = sorted((bar.get(p[0], p[2]) if k == 2 else p[k], name[p[0]]) for p in P)
         for (a, na), (b, nb) in zip(v[:-1], v[1:]):
             if tol < b - a < 3:
                 warn(f"{na}和{nb}的{s}边框只差 {b - a:.1f} mm，看着像没对齐：对齐或拉开")
@@ -374,7 +375,7 @@ def check(fig, quiet: bool = False) -> list:
         add(t, "整张图")
     _under(fig, texts, parts, warn)
     _words(fig, texts, parts, R, fail, warn)
-    _align(fig, parts, fail, warn)
+    _align(fig, [q for q in _parts(fig) if q[0].get_visible()], fail, warn)
     u = fig.dpi * sp.MM
     if H / u > 170:
         warn(f"总高 {H / u:.0f} mm。上限：Nature 170，AIP 211，IEEE 220")

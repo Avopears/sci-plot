@@ -1,6 +1,6 @@
 {
   "name": "sci-plot",
-  "version": "1.0.0",
+  "version": "1.0.1",
   "description": "Publication data plots that look like real papers: full frame, short inward ticks, centred titles, aligned panels, and checks before saving.",
   "author": { "name": "Avopears", "url": "https://github.com/Avopears" },
   "homepage": "https://github.com/Avopears/sci-plot",

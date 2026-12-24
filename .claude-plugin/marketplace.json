@@ -7,7 +7,7 @@
       "name": "sci-plot",
       "source": "./",
       "description": "Publication data plots that look like real papers (Claude Code skill + matplotlib library).",
-      "version": "1.0.0",
+      "version": "1.0.1",
       "category": "productivity"
     }
   ]

@@ -41,7 +41,7 @@ PAIR = {"navy": ("#0F4B81", "#92A8D1"), "rose": ("#D94F70", "#EAA6C3"),
         "indigo": ("#605F9D", "#ADA7CB"), "wine": ("#9A214E", "#D98C8D")}
 # 高被引物理、器件论文里最常见的黑、红、蓝一套。
 CLASSIC = ["#000000", "#D7261E", "#1F4FA8", "#1E8A3C", "#B0329A", "#EF8A17"]
-INK, GRAY, SHADE = "#1A1A1A", "#939598", "#ECF1FA"
+GRAY, SHADE = "#939598", "#ECF1FA"            # 参考线；层、拟合区间的浅色带
 
 _BANDS = {
     "indigo_cream": ["#33344F", "#424263", "#50527A", "#666494", "#89739D", "#AC7FA6", "#CD8CAE", "#DEA8B7", "#EBC9C0", "#FAF1CA"],
@@ -115,6 +115,7 @@ def _ticks(axis, n: int) -> None:
     axis.set_major_locator(MaxNLocator(nbins=n, steps=[1, 2, 5, 10], min_n_ticks=3))
     axis.get_major_locator()._sp = True            # 自动刻度：tidy() 改了框的大小后会重新定个数
     axis.set_minor_locator(AutoMinorLocator(2))
+    axis.isDefault_majloc = axis.isDefault_minloc = True      # 日期、文字类别的数据来了，matplotlib 还能换成自己的定位器
 
 
 def _bins(ax):
@@ -132,16 +133,19 @@ def box(ax, nx: int | None = None, ny: int | None = None):
 
     nx、ny 是主刻度的最多间隔数，默认按绘图框的大小定：约每 9 mm 一个（横）、每 7 mm 一个（纵）。
     """
+    if ax.name == "polar":
+        return ax
     auto = _bins(ax)
     nx, ny = nx or auto[0], ny or auto[1]
     for s in ax.spines.values():
         s.set_visible(True), s.set_linewidth(FRAME)
     ax.grid(False)
     right = _second(ax)
-    ax.tick_params(which="both", direction="in", top=False, right=right, bottom=not right, left=not right)
+    top = ax.xaxis.get_ticks_position() == "top" and len(ax._twinned_axes.get_siblings(ax)) > 1
+    ax.tick_params(which="both", direction="in", top=top, right=right, bottom=not (right or top), left=not (right or top))
     ax.tick_params(which="major", length=TICK, width=FRAME), ax.tick_params(which="minor", length=MINOR, width=FRAME * 0.8)
     for axis, n in ((ax.xaxis, nx), (ax.yaxis, ny)):
-        if axis.get_scale() == "linear":
+        if axis.get_scale() == "linear" and isinstance(axis.get_major_locator(), MaxNLocator):
             _ticks(axis, n)
     ax._sp = getattr(ax, "_sp", "twin" if right else "data")
     return ax
@@ -160,8 +164,9 @@ def rows(spec, width: float = 183.0, aspect=0.8, heights=None, style: bool = Tru
              rows([2, 3]) 就是第一行 2 张、第二行 3 张。
     aspect   绘图框的高 ÷ 宽，一个数或每行一个；同一行不等宽时按最宽的算。
     heights  绘图框的高（毫米），一个数或每行一个，给了就不看 aspect。
+    style    False = 只用这里的排版，不套四边框和朝内刻度。
     边距和间距不用给：letters() 或 save() 会调用 tidy()，按轴名、数字、色标的实际大小自动定。
-    返回 fig 和一维的坐标系数组（按行排）。
+    返回 fig 和一维的坐标系数组（按行排）；只有一张图时直接返回这个坐标系。
     """
     spec = [[1] * q if isinstance(q, int) else list(q) for q in spec]
     each = lambda v: list(v) if isinstance(v, (list, tuple, np.ndarray)) else [v] * len(spec)          # noqa: E731
@@ -192,7 +197,7 @@ def _arrange(fig, over: dict, left: float, right: float, pad: float | None):
     grid, W = fig._sp_rows, fig.get_size_inches()[0] / MM
     o = lambda ax: over.get(ax, (9.0, 1.0, 3.5, 8.0, 0.0))                                             # noqa: E731  左、右（从块的右边界算起）、上、下、色标占的宽度
     pad = 2.5 if pad is None else pad
-    n, need, ext = [len(g["axes"]) for g in grid], [], []
+    n, need, ext = [sum(g["ratio"]) if all(isinstance(q, int) for q in g["ratio"]) else len(g["axes"]) for g in grid], [], []
     for g in grid:
         A = g["axes"]
         need.append([o(a)[1] + o(b)[0] + pad for a, b in zip(A[:-1], A[1:])])
@@ -200,7 +205,7 @@ def _arrange(fig, over: dict, left: float, right: float, pad: float | None):
     gap = []
     for i in range(len(grid)):                    # 张数相同的行逐列取最大，成倍数的行用同一个间距，这样中间的边框也上下对齐
         mate = [k for k in range(len(grid)) if k == i or (min(n[i], n[k]) > 1 and max(n[i], n[k]) % min(n[i], n[k]) == 0)]
-        own = [max(v) for v in zip(*(need[k] for k in mate))] if all(n[k] == n[i] for k in mate) else [max(max(need[k]) for k in mate)] * (n[i] - 1)
+        own = [max(v) for v in zip(*(need[k] for k in mate))] if all(len(need[k]) == n[i] - 1 for k in mate) else [max(max(need[k], default=0) for k in mate)] * (len(grid[i]["axes"]) - 1)
         gap.append([max(own) if max(own) - v < 5 else v for v in own])      # 差得不多的取一致
     y, put = max((o(a)[2] for a in grid[0]["axes"]), default=0) + 1.0, []
     for i, g in enumerate(grid):
@@ -210,6 +215,9 @@ def _arrange(fig, over: dict, left: float, right: float, pad: float | None):
         rest = room - sum(g["height"] + e for k, e in zip(sq, ext[i]) if k)
         tot = sum(q for q, k in zip(g["ratio"], sq) if not k) or 1
         w = [g["height"] if k else rest * q / tot - e for q, k, e in zip(g["ratio"], sq, ext[i])]
+        if not any(sq) and len(w) > 1 and n[i] == sum(g["ratio"]) > len(w):      # [2, 1] 当成合并的格子，和 3 张一行的边框对齐
+            c = (rest - max(gap[i]) * (n[i] - len(w))) / n[i]
+            w = [c * q + max(gap[i]) * (q - 1) - e for q, e in zip(g["ratio"], ext[i])]
         if min(w) < 12:
             raise ValueError(f"第 {i + 1} 行的绘图框只剩 {min(w):.1f} mm 宽，太窄：减少张数或拆成两张图")
         h, x = g["height"] or g["aspect"] * max(w), left
@@ -232,6 +240,8 @@ def _bars_of(ax) -> list:
 
 
 def _marked(ln) -> bool:
+    if isinstance(ln, mpl.collections.PathCollection):
+        return len(ln.get_offsets()) > 0
     return ln.get_marker() not in ("None", None, "", " ") and 0 < len(ln.get_xdata()) <= 40
 
 
@@ -253,9 +263,11 @@ def tidy(fig, edge: float = 1.0, pad: float = 2.5):
             axis.set_major_formatter(_Plain()), axis.set_minor_formatter(_Plain())
     if not getattr(fig, "_sp_rows", None):
         return fig
+    if any(a.figure is None for g in fig._sp_rows for a in g["axes"]):
+        raise ValueError("rows() 排好的图里有一张被删掉了：按实际张数重排，如 rows([3, 2])")
     for ax in [a for g in fig._sp_rows for a in g["axes"]]:      # 离散点的两端留 4 %，首尾的标记才不会被边框切掉一半
         both = [b for b in (ax, getattr(ax, "_sp_twin", None)) if b is not None]
-        if ax.get_autoscalex_on() and any(_marked(q) for b in both for q in b.lines):
+        if ax.get_autoscalex_on() and any(_marked(q) for b in both for q in [*b.lines, *b.collections] if isinstance(q, (mpl.lines.Line2D, mpl.collections.PathCollection))):
             [b.margins(x=0.04) for b in both]
     for _ in range(3):
         fig.canvas.draw()
@@ -290,9 +302,16 @@ def letters(axs, style: str = "nature", start: int = 0, dx: float | None = None)
     dx：字母左边离绘图框的毫米数，默认对齐到轴名左缘。
     """
     axs = list(np.atleast_1d(axs))
+    for ax in axs:                                # 重复调用时先去掉上一次的字母
+        if getattr(ax, "_sp_letter", None) is not None:
+            ax._sp_letter.remove()
+            ax._sp_letter = None
     if style == "below":
         for i, ax in enumerate(axs):
-            ax.set_xlabel(f"{ax.get_xlabel()}\n({chr(97 + start + i)})".lstrip("\n"), linespacing=1.4)
+            old, now = getattr(ax, "_sp_xlabel", ("", None)), ax.get_xlabel()
+            name = old[0] if now == old[1] else now      # 重复调用时从不带字母的轴名拼起
+            ax._sp_xlabel = name, f"{name}\n({chr(97 + start + i)})".lstrip("\n")
+            ax.set_xlabel(ax._sp_xlabel[1], linespacing=1.4)
         return tidy(axs[0].figure)
     fig = tidy(axs[0].figure)
     fig.canvas.draw()
@@ -310,6 +329,7 @@ def letters(axs, style: str = "nature", start: int = 0, dx: float | None = None)
         c = chr(97 + start + i)
         s = {"nature": c, "science": c.upper(), "paren": f"({c})"}[style]
         out.append(fig.text(x, p.y1 + 3.0 / 72 * fig.dpi / H, s, fontsize=LETTER, fontweight="bold", ha="left", va="baseline"))
+        ax._sp_letter = out[-1]
     return out
 
 
@@ -397,6 +417,8 @@ def decades(axis, every: int | None = None):
 # ---- 图像、色标 --------------------------------------------------------------
 def image(ax, z, x=None, y=None, cm="aura_deep", vmin=None, vmax=None, **kw):
     """场图、热图。z 的形状是 (ny, nx)；x、y 是均匀取样的坐标。刻度朝内，颜色按图边缘的明暗自动取黑或白。"""
+    if np.ndim(z) != 2:
+        raise ValueError("sp.image 只画二维数值；RGB 照片用 ax.imshow(z)")
     if np.iscomplexobj(z):
         raise ValueError("z 是复数场，直接画只剩实部：先取 abs(E)，或者 E.real 配有正负的色带")
     z, ext = np.ma.filled(np.ma.asarray(z, float), np.nan), []      # 掩膜当缺失值，留白
@@ -435,6 +457,8 @@ def colorbar(im, ax, label: str = "", side: str = "right", size: float = 2.0, ga
 
     要比较的几张图，把 vmin、vmax 设成一样，不要共用一条色标。side="top" 横放在标题和字母上面。
     """
+    if ax.figure.get_layout_engine() is not None:
+        raise ValueError("这张图用了 constrained_layout 或 tight_layout：色标改用 fig.colorbar(im, ax=ax)，或者用 sp.rows() 重排")
     c = ax.figure.add_axes([0, 0, 0.1, 0.1], label=f"bar{len(ax.figure.axes)}")
     c._sp_at = (ax, side, size, gap)
     _put_bar(c)
@@ -520,6 +544,8 @@ def save(fig, path, dpi: int = 600, formats=("svg", "pdf", "png"), strict: bool 
     if bad and strict:
         raise SystemExit("有 FAIL，没有存图：改好再存，或者说明理由后用 strict=False")
     path = Path(path)
+    if path.suffix.lower() in (".svg", ".pdf", ".png", ".tif", ".tiff", ".eps"):
+        path = path.with_suffix("")
     path.parent.mkdir(parents=True, exist_ok=True)
     for f in formats:
         fig.savefig(path.with_name(path.name + "." + f), dpi=dpi)
